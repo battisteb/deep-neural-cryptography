@@ -1,0 +1,7 @@
+numpy>=1.24
+
+# Optional -- required only to run impl_08_gpu_acceleration.py
+# CuPy: install the wheel matching your local CUDA version.
+# cupy-cuda12x>=13.0    # for CUDA 12.x
+# cupy-cuda11x>=13.0    # for CUDA 11.x
+# numba>=0.58           # provides @cuda.jit
