@@ -48,7 +48,7 @@ implementation_papier_recherche/
 ├── impl_05_aes_as_dnn.py           # Full AES realized as a DNN (Algorithm 2)
 ├── impl_06_toy_gap.py              # Exponential binary-vs-real gap (Section 5)
 ├── impl_07_symmetry_attack.py      # Symmetry attack (Algorithms 4-5, Section 7)
-├── impl_08_gpu_acceleration.py     # GPU-accelerated corner function (CuPy + Numba CUDA)
+├── impl_08_gpu_acceleration.py     # GPU corner function: CuPy + Numba CUDA kernels, benchmark v2
 ├── aes_pedagogique.py              # Standard AES reference implementation
 ├── explications_consolidees.md     # Consolidated notes (French)
 ├── cheatsheet_presentation.md      # Presentation cheatsheet (French)
@@ -116,22 +116,43 @@ Personal follow-up to the internship: ports the corner function primitive
 two complementary approaches:
 
 - **CuPy** — drop-in NumPy on CUDA (high-level GPU stack).
-- **Numba `@cuda.jit`** — hand-written CUDA kernel with explicit thread/block mapping.
+- **Numba `@cuda.jit`** — hand-written CUDA kernels, one thread per corner function.
 
-Benchmark on NVIDIA T4 (Google Colab, float32 for Numba, float64 for NumPy/CuPy):
+**Benchmark v2** (NVIDIA T4 on Google Colab, float32, N = 100,000 corner functions,
+k = 128 inputs each, 20 repeats, warm-up excluded, GPU synchronized before the clock stops):
 
-| Workload | NumPy (CPU) | CuPy (GPU) | Numba (GPU) |
+| Variant | Time | vs NumPy | Useful bandwidth |
 |---|---|---|---|
-| N = 1M, k = 8    | 104 ms | 46 ms (2.3×)  | 31 ms (3.4×) |
-| N = 100K, k = 128 | 161 ms | **7.4 ms (21.7×)** | 56 ms (2.9×) |
-| N = 1K, k = 128   | 1.1 ms | 0.4 ms (3.0×) | 2.3 ms (0.5×) |
+| NumPy (CPU) | 112.9 ms | 1× | 0.9 GB/s |
+| CuPy (data already on GPU) | 2.76 ms | 41× | 37 GB/s |
+| Numba naive, **v1 method** (host↔device copies timed) | 47.1 ms | 2.4× | — |
+| Numba naive (row-major layout, data on GPU) | 2.45 ms | 46× | 42 GB/s |
+| Numba coalesced (transposed layout) | 0.41 ms | 276× | 252 GB/s |
+| Numba coalesced + branchless + `uint8` B | **0.27 ms** | **418×** | 238 GB/s |
 
-Numerical correctness: `max_err = 0.00e+00` in float64, ~1e-8 in Numba float32.
+What each step changes:
 
-The CuPy variant is fastest on the workload closest to the actual attack size
-(`k = 128`, tens of thousands of corner evaluations). The Numba kernel is
-intentionally kept simple (one thread per corner function, sequential inner
-loop) — a shared-memory version would improve throughput further.
+1. **Fair measurement.** The v1 benchmark (Aug 2026) timed the Numba kernel together
+   with the host→device copies (≈ 26 ms on their own) while CuPy was timed with data
+   already on the GPU. v1 therefore measured transfers, not the kernel. The "v1 method"
+   row reproduces that bias on purpose.
+2. **Memory coalescing.** In the naive kernel each thread reads its own row of a
+   row-major (N, k) array, so the 32 threads of a warp touch addresses k elements apart.
+   Transposing to (k, N) makes neighbouring threads read neighbouring addresses:
+   one memory transaction per warp, **6× faster**.
+3. **Fewer bytes.** Storing the bits of B as `uint8` instead of `int32` cuts the
+   traffic for that matrix by 4×.
+
+The final kernel is **~10× faster than CuPy** (which materializes an (N, k) temporary)
+and reaches **~250 GB/s, about 78% of the T4's 320 GB/s peak**: it is **memory-bound**.
+Removing the branch alone brings nothing, as expected for a memory-bound kernel.
+In float64 the time roughly doubles with the bytes moved, which confirms it.
+
+Numerical correctness: `max_err = 0` on k = 128 (≈ 5e-7 in float32 on k = 8).
+On tiny inputs (N = 1,000) the GPU barely helps: launch overhead dominates.
+
+Run it yourself with
+`python impl_08_gpu_acceleration.py` (add `--fp64` or `--quick`).
 
 ### `impl_07_symmetry_attack.py` — the main attack
 
